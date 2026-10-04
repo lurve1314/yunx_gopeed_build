@@ -1,0 +1,77 @@
+name: Build Gopeed AAR (arm64 only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Gopeed 仓库的 Git ref（分支/标签/提交）'
+        required: false
+        default: 'main'
+      ndk_version:
+        description: 'Android NDK 版本'
+        required: false
+        default: '25.2.9519653'
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Gopeed
+        uses: actions/checkout@v4
+        with:
+          repository: GopeedLab/gopeed
+          ref: ${{ inputs.ref }}
+          path: gopeed
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: 'gopeed/go.mod'
+          cache-dependency-path: 'gopeed/go.sum'
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android NDK
+        run: |
+          sdkmanager --install "ndk;${{ inputs.ndk_version }}"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ inputs.ndk_version }}" >> $GITHUB_ENV
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${{ inputs.ndk_version }}" >> $GITHUB_ENV
+
+      - name: Install gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          go install golang.org/x/mobile/cmd/gobind@latest
+          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+
+      - name: Init gomobile
+        working-directory: gopeed
+        run: gomobile init
+
+      - name: Build AAR (arm64-v8a)
+        working-directory: gopeed
+        run: |
+          gomobile bind \
+            -tags nosqlite \
+            -ldflags="-w -s" \
+            -o "${{ github.workspace }}/libgopeed-arm64-v8a.aar" \
+            -target=android/arm64 \
+            -androidapi 21 \
+            -javapkg="com.gopeed" \
+            github.com/GopeedLab/gopeed/bind/mobile
+
+          echo "==> Generated:"
+          ls -lh ${{ github.workspace }}/libgopeed-arm64-v8a.aar
+
+      - name: Upload AAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: libgopeed-arm64-v8a
+          path: ${{ github.workspace }}/libgopeed-arm64-v8a.aar
+          if-no-files-found: error
