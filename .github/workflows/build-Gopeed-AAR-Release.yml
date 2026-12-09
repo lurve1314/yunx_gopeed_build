@@ -140,9 +140,7 @@ jobs:
         include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
-      # ----------------------------------------
       # Checkout Gopeed
-      # ----------------------------------------
       - name: Checkout Gopeed
         uses: actions/checkout@v7
         with:
@@ -150,9 +148,7 @@ jobs:
           ref: ${{ inputs.ref }}
           path: gopeed
 
-      # ----------------------------------------
       # 获取 Go 最新稳定版本
-      # ----------------------------------------
       - name: Get Latest Stable Go
         id: latest-go
         shell: bash
@@ -165,37 +161,27 @@ jobs:
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
-          echo "========================================"
           echo "Latest Stable Go: $VERSION"
-          echo "========================================"
 
-      # ----------------------------------------
       # Setup Go
-      # ----------------------------------------
       - name: Setup Go
         uses: actions/setup-go@v7
         with:
           go-version: ${{ steps.latest-go.outputs.version }}
           cache-dependency-path: gopeed/go.sum
 
-      # ----------------------------------------
       # Setup Java
-      # ----------------------------------------
       - name: Setup Java
         uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
-      # ----------------------------------------
       # Setup Android SDK
-      # ----------------------------------------
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      # ----------------------------------------
       # Install Android SDK / NDK
-      # ----------------------------------------
       - name: Install Android SDK / NDK
         shell: bash
         env:
@@ -205,20 +191,18 @@ jobs:
 
           sdkmanager --install \
             "platform-tools" \
-            "platforms;android-37" \
+            "platforms;android-36" \
             "ndk;${NDK_VERSION}"
 
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
           echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
           echo "========================================"
-          echo "Android SDK: API 37"
+          echo "Android SDK: API 36"
           echo "Android NDK: ${NDK_VERSION}"
           echo "========================================"
 
-      # ----------------------------------------
       # Install gomobile / gobind
-      # ----------------------------------------
       - name: Install gomobile
         shell: bash
         run: |
@@ -229,29 +213,21 @@ jobs:
 
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
-      # ----------------------------------------
       # Init gomobile
-      # ----------------------------------------
       - name: Init gomobile
         working-directory: gopeed
         run: |
           set -euo pipefail
-
           gomobile init
 
-      # ----------------------------------------
       # Add x/mobile dependency
-      # ----------------------------------------
       - name: Add x/mobile dependency
         working-directory: gopeed
         run: |
           set -euo pipefail
-
           go get golang.org/x/mobile/bind@latest
 
-      # ----------------------------------------
       # Build AAR
-      # ----------------------------------------
       - name: Build AAR
         working-directory: gopeed
         shell: bash
@@ -282,9 +258,7 @@ jobs:
           echo "==> Generated:"
           ls -lh "$OUTPUT"
 
-      # ----------------------------------------
       # Verify AAR
-      # ----------------------------------------
       - name: Verify AAR
         shell: bash
         run: |
@@ -298,9 +272,7 @@ jobs:
           echo "AAR OK:"
           ls -lh "$FILE"
 
-      # ----------------------------------------
       # Upload Artifact
-      # ----------------------------------------
       - name: Upload AAR artifact
         uses: actions/upload-artifact@v7
         with:
@@ -321,9 +293,7 @@ jobs:
       - build
 
     steps:
-      # ----------------------------------------
-      # Download all selected AARs
-      # ----------------------------------------
+      # Download AARs
       - name: Download AARs
         uses: actions/download-artifact@v8
         with:
@@ -331,9 +301,7 @@ jobs:
           path: release
           merge-multiple: true
 
-      # ----------------------------------------
       # Generate SHA256
-      # ----------------------------------------
       - name: Generate SHA256
         working-directory: release
         shell: bash
@@ -363,9 +331,7 @@ jobs:
 
           cat SHA256SUMS.txt
 
-      # ----------------------------------------
       # Create Release
-      # ----------------------------------------
       - name: Create Release
         uses: softprops/action-gh-release@v3
         with:
