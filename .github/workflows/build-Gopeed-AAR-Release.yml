@@ -1,3 +1,4 @@
+
 name: Build Gopeed AARs and Release
 
 on:
@@ -7,20 +8,30 @@ on:
         description: 'Gopeed 仓库的 Git ref（分支/标签/提交）'
         required: false
         default: 'main'
+        type: string
+
+      abis:
+        description: '构建架构：all 或逗号分隔的 ABI'
+        required: true
+        default: 'all'
+        type: string
 
       ndk_version:
-        description: 'Android NDK 版本'
+        description: 'Android NDK 版本（默认 r30 LTS）'
         required: false
-        default: '25.2.9519653'
+        default: '30.0.16248370'
+        type: string
 
       release_tag:
         description: 'Release 标签，例如 v1.0.0'
         required: true
+        type: string
 
       release_name:
         description: 'Release 名称'
         required: false
         default: 'Gopeed AAR'
+        type: string
 
       prerelease:
         description: '是否发布为预发布版本'
@@ -32,84 +43,230 @@ permissions:
   contents: write
 
 jobs:
+  # ==========================================
+  # 解析构建架构
+  # ==========================================
+  prepare:
+    name: Prepare Build Matrix
+    runs-on: ubuntu-24.04
+
+    outputs:
+      matrix: ${{ steps.set-matrix.outputs.matrix }}
+
+    steps:
+      - name: Generate Matrix
+        id: set-matrix
+        env:
+          ABIS: ${{ inputs.abis }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          ALL_ABIS='[
+            {"abi":"arm64-v8a","go_target":"android/arm64"},
+            {"abi":"armeabi-v7a","go_target":"android/arm"},
+            {"abi":"x86_64","go_target":"android/amd64"},
+            {"abi":"x86","go_target":"android/386"}
+          ]'
+
+          if [[ "$ABIS" == "all" ]]; then
+            MATRIX="$ALL_ABIS"
+          else
+            MATRIX='[]'
+            declare -A SEEN=()
+
+            IFS=',' read -ra SELECTED <<< "$ABIS"
+
+            for item in "${SELECTED[@]}"; do
+              abi="$(echo "$item" | xargs)"
+
+              [[ -n "$abi" ]] || continue
+
+              if [[ -n "${SEEN[$abi]:-}" ]]; then
+                echo "::error::Duplicate ABI: $abi"
+                exit 1
+              fi
+
+              SEEN["$abi"]=1
+
+              case "$abi" in
+                arm64-v8a)
+                  target="android/arm64"
+                  ;;
+                armeabi-v7a)
+                  target="android/arm"
+                  ;;
+                x86_64)
+                  target="android/amd64"
+                  ;;
+                x86)
+                  target="android/386"
+                  ;;
+                *)
+                  echo "::error::Unsupported ABI: $abi"
+                  exit 1
+                  ;;
+              esac
+
+              MATRIX="$(jq -c \
+                --arg abi "$abi" \
+                --arg target "$target" \
+                '. + [{"abi":$abi,"go_target":$target}]' \
+                <<< "$MATRIX")"
+            done
+
+            if [[ "$MATRIX" == "[]" ]]; then
+              echo "::error::No ABI selected"
+              exit 1
+            fi
+          fi
+
+          echo "Selected build matrix:"
+          echo "$MATRIX" | jq .
+
+          echo "matrix=$MATRIX" >> "$GITHUB_OUTPUT"
+
+  # ==========================================
+  # 构建 AAR
+  # ==========================================
   build:
     name: Build ${{ matrix.abi }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    needs: prepare
 
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - abi: arm64-v8a
-            go_target: android/arm64
-
-          - abi: armeabi-v7a
-            go_target: android/arm
-
-          - abi: x86_64
-            go_target: android/amd64
-
-          - abi: x86
-            go_target: android/386
+        include: ${{ fromJSON(needs.prepare.outputs.matrix) }}
 
     steps:
+      # ----------------------------------------
+      # Checkout Gopeed
+      # ----------------------------------------
       - name: Checkout Gopeed
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           repository: GopeedLab/gopeed
           ref: ${{ inputs.ref }}
           path: gopeed
 
-      - name: Setup Go
-        uses: actions/setup-go@v5
-        with:
-          go-version-file: 'gopeed/go.mod'
-          cache-dependency-path: 'gopeed/go.sum'
+      # ----------------------------------------
+      # 获取 Go 最新稳定版本
+      # ----------------------------------------
+      - name: Get Latest Stable Go
+        id: latest-go
+        shell: bash
+        run: |
+          set -euo pipefail
 
+          VERSION=$(curl -fsSL \
+            'https://go.dev/dl/?mode=json' |
+            jq -er '[.[] | select(.stable == true)][0].version | sub("^go"; "")')
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+          echo "========================================"
+          echo "Latest Stable Go: $VERSION"
+          echo "========================================"
+
+      # ----------------------------------------
+      # Setup Go
+      # ----------------------------------------
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: ${{ steps.latest-go.outputs.version }}
+          cache-dependency-path: gopeed/go.sum
+
+      # ----------------------------------------
+      # Setup Java
+      # ----------------------------------------
       - name: Setup Java
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: '17'
 
+      # ----------------------------------------
+      # Setup Android SDK
+      # ----------------------------------------
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
+      # ----------------------------------------
+      # Install Android SDK / NDK
+      # ----------------------------------------
       - name: Install Android SDK / NDK
+        shell: bash
+        env:
+          NDK_VERSION: ${{ inputs.ndk_version }}
         run: |
+          set -euo pipefail
+
           sdkmanager --install \
             "platform-tools" \
-            "platforms;android-21" \
-            "ndk;${{ inputs.ndk_version }}"
+            "platforms;android-37" \
+            "ndk;${NDK_VERSION}"
 
-          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${{ inputs.ndk_version }}" >> "$GITHUB_ENV"
-          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${{ inputs.ndk_version }}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/${NDK_VERSION}" >> "$GITHUB_ENV"
 
+          echo "========================================"
+          echo "Android SDK: API 37"
+          echo "Android NDK: ${NDK_VERSION}"
+          echo "========================================"
+
+      # ----------------------------------------
+      # Install gomobile / gobind
+      # ----------------------------------------
       - name: Install gomobile
+        shell: bash
         run: |
+          set -euo pipefail
+
           go install golang.org/x/mobile/cmd/gomobile@latest
           go install golang.org/x/mobile/cmd/gobind@latest
+
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
 
+      # ----------------------------------------
+      # Init gomobile
+      # ----------------------------------------
       - name: Init gomobile
         working-directory: gopeed
         run: |
+          set -euo pipefail
+
           gomobile init
 
+      # ----------------------------------------
+      # Add x/mobile dependency
+      # ----------------------------------------
       - name: Add x/mobile dependency
         working-directory: gopeed
         run: |
-          go get golang.org/x/mobile/bind
+          set -euo pipefail
 
+          go get golang.org/x/mobile/bind@latest
+
+      # ----------------------------------------
+      # Build AAR
+      # ----------------------------------------
       - name: Build AAR
         working-directory: gopeed
+        shell: bash
         run: |
-          OUTPUT="${{ github.workspace }}/libgopeed-${{ matrix.abi }}.aar"
+          set -euo pipefail
+
+          OUTPUT="${GITHUB_WORKSPACE}/libgopeed-${{ matrix.abi }}.aar"
 
           echo "========================================"
           echo "Building Gopeed"
           echo "ABI: ${{ matrix.abi }}"
           echo "Target: ${{ matrix.go_target }}"
+          echo "Go: $(go version)"
+          echo "Java: $(java -version 2>&1 | head -n 1)"
+          echo "NDK: ${{ inputs.ndk_version }}"
           echo "========================================"
 
           gomobile bind \
@@ -125,9 +282,15 @@ jobs:
           echo "==> Generated:"
           ls -lh "$OUTPUT"
 
+      # ----------------------------------------
+      # Verify AAR
+      # ----------------------------------------
       - name: Verify AAR
+        shell: bash
         run: |
-          FILE="${{ github.workspace }}/libgopeed-${{ matrix.abi }}.aar"
+          set -euo pipefail
+
+          FILE="${GITHUB_WORKSPACE}/libgopeed-${{ matrix.abi }}.aar"
 
           test -f "$FILE"
           test -s "$FILE"
@@ -135,58 +298,83 @@ jobs:
           echo "AAR OK:"
           ls -lh "$FILE"
 
+      # ----------------------------------------
+      # Upload Artifact
+      # ----------------------------------------
       - name: Upload AAR artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: libgopeed-${{ matrix.abi }}
           path: ${{ github.workspace }}/libgopeed-${{ matrix.abi }}.aar
           if-no-files-found: error
           retention-days: 7
 
-
+  # ==========================================
+  # 发布 Release
+  # ==========================================
   release:
     name: Publish Release
-    runs-on: ubuntu-latest
-    needs: build
+    runs-on: ubuntu-24.04
+
+    needs:
+      - prepare
+      - build
 
     steps:
-      - name: Download all AARs
-        uses: actions/download-artifact@v4
+      # ----------------------------------------
+      # Download all selected AARs
+      # ----------------------------------------
+      - name: Download AARs
+        uses: actions/download-artifact@v8
         with:
           pattern: libgopeed-*
           path: release
           merge-multiple: true
 
-      - name: Show release files
-        run: |
-          echo "==> Release files:"
-          ls -lah release
-
+      # ----------------------------------------
+      # Generate SHA256
+      # ----------------------------------------
       - name: Generate SHA256
         working-directory: release
+        shell: bash
         run: |
-          sha256sum \
-            libgopeed-arm64-v8a.aar \
-            libgopeed-armeabi-v7a.aar \
-            libgopeed-x86_64.aar \
-            libgopeed-x86.aar \
-            > SHA256SUMS.txt
+          set -euo pipefail
+
+          shopt -s nullglob
+          FILES=(libgopeed-*.aar)
+
+          if [[ ${#FILES[@]} -eq 0 ]]; then
+            echo "::error::No AAR files found"
+            exit 1
+          fi
+
+          echo "========================================"
+          echo "Release files:"
+          echo "========================================"
+
+          ls -lh "${FILES[@]}"
+
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
 
           echo
+          echo "========================================"
+          echo "SHA256:"
+          echo "========================================"
+
           cat SHA256SUMS.txt
 
+      # ----------------------------------------
+      # Create Release
+      # ----------------------------------------
       - name: Create Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ inputs.release_tag }}
           name: ${{ inputs.release_name }}
           prerelease: ${{ inputs.prerelease }}
           generate_release_notes: true
           files: |
-            release/libgopeed-arm64-v8a.aar
-            release/libgopeed-armeabi-v7a.aar
-            release/libgopeed-x86_64.aar
-            release/libgopeed-x86.aar
+            release/*.aar
             release/SHA256SUMS.txt
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
