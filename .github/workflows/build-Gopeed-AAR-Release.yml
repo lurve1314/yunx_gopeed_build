@@ -1,4 +1,3 @@
-
 name: Build Gopeed AARs and Release
 
 on:
@@ -17,7 +16,7 @@ on:
         type: string
 
       ndk_version:
-        description: 'Android NDK 版本（默认 r30 LTS）'
+        description: 'Android NDK 版本'
         required: false
         default: '30.0.16248370'
         type: string
@@ -121,6 +120,9 @@ jobs:
             fi
           fi
 
+          # 压缩 JSON 为单行，避免 GITHUB_OUTPUT 格式错误
+          MATRIX="$(jq -c . <<< "$MATRIX")"
+
           echo "Selected build matrix:"
           echo "$MATRIX" | jq .
 
@@ -160,7 +162,6 @@ jobs:
             jq -er '[.[] | select(.stable == true)][0].version | sub("^go"; "")')
 
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-
           echo "Latest Stable Go: $VERSION"
 
       # Setup Go
@@ -216,6 +217,7 @@ jobs:
       # Init gomobile
       - name: Init gomobile
         working-directory: gopeed
+        shell: bash
         run: |
           set -euo pipefail
           gomobile init
@@ -223,6 +225,7 @@ jobs:
       # Add x/mobile dependency
       - name: Add x/mobile dependency
         working-directory: gopeed
+        shell: bash
         run: |
           set -euo pipefail
           go get golang.org/x/mobile/bind@latest
